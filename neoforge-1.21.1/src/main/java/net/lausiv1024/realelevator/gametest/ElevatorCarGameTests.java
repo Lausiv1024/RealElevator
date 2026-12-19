@@ -43,6 +43,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
@@ -110,9 +111,17 @@ public class ElevatorCarGameTests {
             if (helper.getTick() > 2 && Math.abs(gap) > 0.01) {
                 helper.fail("left the floor by " + gap + " at tick " + helper.getTick(), stand);
             }
+            // 加減速中も、tickの中間で乗客の視点とかごの床の間隔が変わらないこと。
+            if (car.isMoving()) {
+                double riderY = Mth.lerp(0.5, stand.yo, stand.getY());
+                double renderGap = riderY - car.renderY(0.5F);
+                if (Math.abs(renderGap) > 1e-7) {
+                    helper.fail("rendered floor offset " + renderGap + " at tick " + helper.getTick(), stand);
+                }
+            }
         });
         helper.succeedWhen(() -> {
-            helper.assertTrue(helper.getTick() > 10 && !car.isMoving(), "still moving");
+            helper.assertTrue(!car.isMoving() && car.getY() == car.floors()[up ? 1 : 0], "not arrived yet");
             helper.assertTrue(Math.abs(stand.getY() - car.getY()) < EPS, "not on the floor: " + stand.getY() + " / " + car.getY());
             helper.assertTrue(stand.onGround(), "not on ground");
         });

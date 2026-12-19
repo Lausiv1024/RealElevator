@@ -31,7 +31,6 @@ import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
 
 /**
  * かごの描画。coreの形状の各部位を箱として描き、部位ごとの素材（ブロック）のテクスチャを1ブロック単位で敷き詰める。
@@ -50,8 +49,7 @@ public class ElevatorCarRenderer extends EntityRenderer<ElevatorCarEntity> {
     public void render(ElevatorCarEntity car, float entityYaw, float partialTick, PoseStack poseStack,
                        MultiBufferSource bufferSource, int packedLight) {
         poseStack.pushPose();
-        // poseStack はバニラの補間位置に合わせてあるので、運転曲線での位置との差だけずらす
-        poseStack.translate(0, car.renderY(partialTick) - Mth.lerp(partialTick, car.yo, car.getY()), 0);
+        // 乗客の視点と同じ補間を保つため、かごの描画原点はそのまま使う。
         PoseStack.Pose pose = poseStack.last();
         VertexConsumer consumer = bufferSource.getBuffer(RenderType.entityCutout(TextureAtlas.LOCATION_BLOCKS));
         // かごの中は照明がついている明るさで描く

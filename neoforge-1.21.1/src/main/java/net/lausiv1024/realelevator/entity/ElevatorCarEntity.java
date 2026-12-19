@@ -206,7 +206,8 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
     private int currentFloor;
     /** 走行中の行先の階。サーバーだけが使う。 */
     private int targetFloor;
-    /** 最後に位置を計算した時刻（{@link ElevatorClock}）。描画の補間に使う。 */
+    /** 前回と今回の位置を計算した時刻（{@link ElevatorClock}）。時計の補正中は間隔が1tickとは限らない。 */
+    private double previousTick;
     private double lastTick;
     /** 設定画面のプレビューで描くだけのかご（ワールドには加えない）か。表示器の矢印とホールランタンを上向きで点けて見せる。 */
     private boolean preview;
@@ -1068,6 +1069,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
         super.tick();
         // クライアントでは、ゲーム時刻の巻き戻りで跳ねないよう、なめらかに進む時計で位置を求める
         double clock = ElevatorClock.now(level());
+        previousTick = tickCount <= 1 ? clock : lastTick;
         lastTick = clock;
         if (trip != null) {
             setPos(getX(), trip.positionAt(clock), getZ());
@@ -1786,12 +1788,12 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
      * 描画に使うゲーム時刻。バニラの補間と同じく、直前のtickと最新のtickの間を partialTick で表す。
      */
     public double renderTick(float partialTick) {
-        return lastTick - 1 + partialTick;
+        return Mth.lerp(partialTick, previousTick, lastTick);
     }
 
-    /** 描画用の位置。 */
+    /** LevelRenderer がかごの描画原点に使う位置。乗客の視点と同様、運転曲線から求めた前後の位置を補間する。 */
     public double renderY(float partialTick) {
-        return trip != null ? trip.positionAt(renderTick(partialTick)) : Mth.lerp(partialTick, yo, getY());
+        return Mth.lerp(partialTick, yOld, getY());
     }
 
     /** ゲーム時刻 tick での当たり判定の箱（ワールド座標）。床・壁・天井とかごの戸。 */

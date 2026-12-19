@@ -17,7 +17,6 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 
 /**
@@ -63,7 +62,7 @@ final class HoistRenderer {
         }
         double carY = car.renderY(partialTick);
         Frame frame = new Frame(poseStack.last(), consumer, car.level(), car.getX(), car.getZ(),
-                Mth.lerp(partialTick, car.yo, car.getY()), car.facing().get2DDataValue());
+                carY, car.facing().get2DDataValue());
         TextureAtlasSprite plain = BoxRenderer.blockSprite(PLAIN);
         TextureAtlasSprite metal = BoxRenderer.blockSprite(METAL);
 
