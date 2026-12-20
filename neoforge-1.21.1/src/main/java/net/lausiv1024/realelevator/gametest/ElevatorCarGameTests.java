@@ -3,6 +3,7 @@ package net.lausiv1024.realelevator.gametest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -30,6 +31,7 @@ import net.lausiv1024.realelevator.core.door.DoorTiming;
 import net.lausiv1024.realelevator.core.motion.SpeedSpec;
 import net.lausiv1024.realelevator.core.panel.ButtonLayout;
 import net.lausiv1024.realelevator.core.panel.FixtureConfig;
+import net.lausiv1024.realelevator.entity.ButtonHost;
 import net.lausiv1024.realelevator.entity.CarTransport;
 import net.lausiv1024.realelevator.entity.CarCollisions;
 import net.lausiv1024.realelevator.entity.ConfigTags;
@@ -550,6 +552,140 @@ public class ElevatorCarGameTests {
             long waited = closingAt.get() - leftAt.get();
             long expected = DoorTiming.STANDARD.carDwellTicks() + AnnouncementScript.DOOR_CLOSE_WAIT_TICKS;
             helper.assertTrue(Math.abs(waited - expected) <= 1, "closed " + waited + " ticks after leaving");
+        });
+    }
+
+    /** ビームがすでに遮られていれば、閉ボタンを連打しても反転は発生しない。 */
+    @GameTest(template = TEMPLATE, timeoutTicks = 250)
+    public static void tappingCloseAgainstABlockedBeamDoesNotStartNudging(GameTestHelper helper) {
+        ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
+        car.pressCarCall(0);
+        blockBeam(helper, car);
+        int close = indexOf(car.buttons(), ButtonLayout.Kind.CLOSE, -1);
+        UUID player = UUID.randomUUID();
+        helper.onEachTick(() -> {
+            if (helper.getTick() >= 50 && helper.getTick() % 4 == 0) {
+                car.pressButton(close, player);
+                car.releaseButton(close, player);
+            }
+        });
+        helper.runAtTickTime(180, () -> {
+            helper.assertTrue(!car.isNudging() && car.doorState() == DoorState.OPEN, "repeated taps started closing");
+            helper.assertTrue(car.recentAnnouncements().stream().noneMatch(a -> a.type() == Announcement.Type.DOOR_CLOSE),
+                    "announced closing despite the blocked beam");
+            helper.succeed();
+        });
+    }
+
+    private static ArmorStand blockBeam(GameTestHelper helper, ElevatorCarEntity car) {
+        Box beam = DoorGeometry.beamZone(car.spec());
+        ArmorStand stand = helper.spawn(EntityType.ARMOR_STAND, LOWER);
+        stand.moveTo(car.getX(), car.getY(), car.getZ() + (beam.minZ() + beam.maxZ()) / 2);
+        return stand;
+    }
+
+    /** 閉ボタンを押し始めてから5秒後、まだビームが遮られていても低速で閉め始める。 */
+    private static void holdCloseAgainstBeam(GameTestHelper helper, ElevatorCarEntity car, int close, UUID player, int until) {
+        helper.assertTrue(ButtonHost.isHoldable(car.buttons().get(close)), "close button must send repeat events");
+        helper.onEachTick(() -> {
+            long tick = helper.getTick();
+            if (tick == 50) {
+                car.pressButton(close, player);
+            } else if (tick > 50 && tick <= until && (tick - 50) % 4 == 0) {
+                car.holdButton(close, player);
+            }
+            if (tick >= 50 && tick < 150) {
+                helper.assertTrue(car.doorState() == DoorState.OPEN && !car.isNudging(), "closed before five seconds");
+            }
+            if (tick == 151) {
+                helper.assertTrue(car.doorState() == DoorState.CLOSING && car.isNudging(), "low-speed close did not start");
+                car.openDoor(Entrance.FRONT);
+                car.pressHallCall(0, TravelDirection.UP);
+                helper.assertTrue(car.doorState() == DoorState.CLOSING, "open request interrupted low-speed close");
+            }
+        });
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 250)
+    public static void releasingCloseWithBeamBlockedStopsBuzzerAndReopens(GameTestHelper helper) {
+        ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
+        car.pressCarCall(0);
+        blockBeam(helper, car);
+        int close = indexOf(car.buttons(), ButtonLayout.Kind.CLOSE, -1);
+        UUID player = UUID.randomUUID();
+        holdCloseAgainstBeam(helper, car, close, player, 170);
+        helper.runAtTickTime(171, () -> {
+            car.releaseButton(close, player);
+            helper.assertTrue(!car.isNudging() && car.doorState() == DoorState.OPENING, "release did not stop and reverse");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 300)
+    public static void releasedCloseFinishesSlowlyWithClearBeam(GameTestHelper helper) {
+        ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
+        car.pressCarCall(0);
+        ArmorStand stand = blockBeam(helper, car);
+        int close = indexOf(car.buttons(), ButtonLayout.Kind.CLOSE, -1);
+        UUID player = UUID.randomUUID();
+        holdCloseAgainstBeam(helper, car, close, player, 158);
+        helper.runAtTickTime(159, () -> {
+            stand.discard();
+            car.releaseButton(close, player);
+        });
+        helper.runAtTickTime(249, () -> helper.assertTrue(car.isNudging() && car.doorState() == DoorState.CLOSING,
+                "low-speed close ended early"));
+        helper.runAtTickTime(251, () -> {
+            helper.assertTrue(!car.isNudging() && car.doorState() == DoorState.CLOSED, "buzzer did not stop at full close");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 250)
+    public static void releasedCloseKeepsLowSpeedUntilBeamIsBlockedAgain(GameTestHelper helper) {
+        ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
+        car.setFixtures(car.fixtures().withWheelchairPanel(true));
+        car.pressCarCall(0);
+        ArmorStand stand = blockBeam(helper, car);
+        int close = wheelchairIndexOf(car.buttons(), ButtonLayout.Kind.CLOSE, -1);
+        UUID player = UUID.randomUUID();
+        holdCloseAgainstBeam(helper, car, close, player, 158);
+        helper.runAtTickTime(159, () -> {
+            stand.discard();
+            car.releaseButton(close, player);
+        });
+        helper.runAtTickTime(200, () -> {
+            helper.assertTrue(car.isNudging() && Math.abs(car.doorFractionAt(helper.getLevel().getGameTime()) - 0.5) < EPS,
+                    "should still be closing slowly after release");
+            blockBeam(helper, car);
+        });
+        helper.runAtTickTime(202, () -> {
+            helper.assertTrue(!car.isNudging() && car.doorState() == DoorState.OPENING, "beam did not resume after release");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 400)
+    public static void safetyShoeCancelsHeldCloseUntilANewPress(GameTestHelper helper) {
+        ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
+        car.pressCarCall(0);
+        blockBeam(helper, car);
+        int close = indexOf(car.buttons(), ButtonLayout.Kind.CLOSE, -1);
+        holdCloseAgainstBeam(helper, car, close, UUID.randomUUID(), 350);
+        // 出入口の中央でビームだけを遮っているうちは閉まり、戸板が触れたときに反転する。
+        helper.runAtTickTime(190, () -> helper.assertTrue(car.isNudging() && car.doorState() == DoorState.CLOSING,
+                "beam stopped the doors while held"));
+        AtomicBoolean reversed = new AtomicBoolean();
+        helper.onEachTick(() -> {
+            if (helper.getTick() > 190 && car.doorState() == DoorState.OPENING) {
+                helper.assertTrue(!car.isNudging(), "buzzer still active after shoe contact");
+                reversed.set(true);
+            }
+        });
+        helper.runAtTickTime(350, () -> {
+            helper.assertTrue(reversed.get(), "safety shoe did not interrupt held close");
+            helper.assertTrue(!car.isNudging() && car.doorState() == DoorState.OPEN, "held close restarted without a new press");
+            helper.succeed();
         });
     }
 

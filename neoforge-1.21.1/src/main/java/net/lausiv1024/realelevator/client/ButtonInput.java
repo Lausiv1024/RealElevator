@@ -5,7 +5,10 @@ import java.util.Optional;
 
 import javax.annotation.Nullable;
 
+import org.lwjgl.glfw.GLFW;
+
 import net.lausiv1024.realelevator.RealElevator;
+import net.lausiv1024.realelevator.core.panel.ButtonLayout;
 import net.lausiv1024.realelevator.entity.ButtonHost;
 import net.lausiv1024.realelevator.entity.CarCollisions;
 import net.lausiv1024.realelevator.entity.ElevatorTracker;
@@ -41,8 +44,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 public final class ButtonInput {
     /**
      * ボタンを押したあと、使用キーを押したままか。押したままのあいだの繰り返し（4tickごと）では押さない。
-     * 押しっぱなしで行先ボタンの2度押しキャンセルにならないようにするため。開ボタンと乗場のボタン（{@link ButtonHost#isHoldable}）は、
-     * 押したままのあいだ繰り返し知らせ、戸を開けたままにする（離してから開放待機の時間がたつと閉まる）。
+     * 押しっぱなしで行先ボタンの2度押しキャンセルにならないようにするため。開・閉・乗場ボタンだけ継続を知らせる。
      */
     private static boolean useHeld;
     /** 視線の先のボタン（毎tick求める）。3文字以上の階名を浮かべるのに使う。 */
@@ -67,16 +69,47 @@ public final class ButtonInput {
         LocalPlayer player = minecraft.player;
         focused = player != null && minecraft.level != null && minecraft.screen == null && !player.isSpectator()
                 ? visibleTarget(minecraft, player) : null;
-        if (useHeld && !Minecraft.getInstance().options.keyUse.isDown()) {
-            useHeld = false;
-            if (pressed != null && Minecraft.getInstance().getConnection() != null) {
-                PacketDistributor.sendToServer(new PressButtonPayload(pressed.host().getId(), pressed.index(), PressButtonPayload.Action.RELEASE));
-            }
-            pressed = null;
+        boolean released = !minecraft.options.keyUse.isDown();
+        // 閉ボタンから視線を外したときも、その場でビームを復帰させる。押し直すまで再開しない。
+        if (useHeld && (released || (pressed != null && pressed.closeButton() && !pressed.sameButton(focused)))) {
+            release(minecraft, released);
         }
     }
 
+    // 1tickの間に離して押し直した場合も、連打を長押しとして扱わない。
+    @SubscribeEvent
+    static void onMouseButton(InputEvent.MouseButton.Post event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (useHeld && event.getAction() == GLFW.GLFW_RELEASE && minecraft.options.keyUse.matchesMouse(event.getButton())) {
+            release(minecraft, true);
+        }
+    }
+
+    @SubscribeEvent
+    static void onKey(InputEvent.Key event) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (useHeld && event.getAction() == GLFW.GLFW_RELEASE && minecraft.options.keyUse.matches(event.getKey(), event.getScanCode())) {
+            release(minecraft, true);
+        }
+    }
+
+    private static void release(Minecraft minecraft, boolean keyReleased) {
+        useHeld = !keyReleased;
+        if (pressed != null && minecraft.getConnection() != null && pressed.host().level() == minecraft.level) {
+            PacketDistributor.sendToServer(new PressButtonPayload(pressed.host().getId(), pressed.index(), PressButtonPayload.Action.RELEASE));
+        }
+        pressed = null;
+    }
+
     private record Target(Entity host, int index, double distanceSqr) {
+        boolean sameButton(@Nullable Target other) {
+            return other != null && host == other.host && index == other.index;
+        }
+
+        boolean closeButton() {
+            return host instanceof ButtonHost buttons && index < buttons.buttons().size()
+                    && buttons.buttons().get(index).kind() == ButtonLayout.Kind.CLOSE;
+        }
     }
 
     @SubscribeEvent
@@ -112,12 +145,9 @@ public final class ButtonInput {
             return;
         }
         event.setCanceled(true);
-        // 開ボタンと乗場のボタンは、押したままのあいだ繰り返し知らせて戸を開けておく
-        boolean openButton = target.host() instanceof ButtonHost host && ButtonHost.isHoldable(host.buttons().get(target.index()));
         if (useHeld) {
-            // 押したままの繰り返し。開ボタンと乗場のボタンだけ、同じボタンを押し続けていれば音を鳴らさずに知らせる
             event.setSwingHand(false);
-            if (openButton && pressed != null && pressed.host() == target.host() && pressed.index() == target.index()) {
+            if (target.sameButton(pressed) && target.host() instanceof ButtonHost host && ButtonHost.isHoldable(host.buttons().get(target.index()))) {
                 PacketDistributor.sendToServer(new PressButtonPayload(target.host().getId(), target.index(), PressButtonPayload.Action.REPEAT));
             }
             return;

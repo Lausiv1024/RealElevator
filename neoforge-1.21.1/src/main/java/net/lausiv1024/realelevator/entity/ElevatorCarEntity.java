@@ -40,7 +40,9 @@ import net.lausiv1024.realelevator.core.design.InteriorGeometry;
 import net.lausiv1024.realelevator.core.design.LandingLayout;
 import net.lausiv1024.realelevator.core.display.FloorIndicator;
 import net.lausiv1024.realelevator.core.display.HallLantern;
+import net.lausiv1024.realelevator.core.door.CloseButtonHold;
 import net.lausiv1024.realelevator.core.door.DoorController;
+import net.lausiv1024.realelevator.core.door.DoorController.CloseMode;
 import net.lausiv1024.realelevator.core.door.DoorGeometry;
 import net.lausiv1024.realelevator.core.door.DoorState;
 import net.lausiv1024.realelevator.core.door.DoorTiming;
@@ -109,10 +111,6 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
 
     /** セーフティシューの検知に使う、戸板のまわりのわずかな余裕。 */
     private static final double SAFETY_SHOE_MARGIN = 0.01;
-    /** ナッジング中にブザーを鳴らす間隔 [tick]。ブザーの音は0.5秒なので、鳴る・止むを繰り返す断続音になる。 */
-    private static final int BUZZER_INTERVAL_TICKS = 20;
-    /** ブザーを鳴らす高さ（かごの床から）。アナウンスと同じかごの中のスピーカー。 */
-    private static final double BUZZER_HEIGHT = 2.5;
     /** 床や屋根に入り込んだとみなす深さの下限。衝突判定が面の手前に残すすき間より大きくする。 */
     private static final double SINK_TOLERANCE = 1e-4;
     /** 床や屋根に入り込んだとみなす深さの上限。これより深いものは、かごの下にいるものとして押し上げない。 */
@@ -158,8 +156,8 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
     private BlockPos powerReceiverPos;
     /** 休止中か（運転切替盤に信号がない）。表示器をハイフンにするため、呼びと一緒に同期する。 */
     private boolean resting;
-    /** ナッジング中に、次にブザーを鳴らすゲーム時刻。サーバーだけで使う。 */
-    private long nextBuzzTick = Long.MIN_VALUE;
+    /** 押し続けている人の情報は保存・同期しない。再読込時には必ずビームが効く。 */
+    private final CloseButtonHold closeButton = new CloseButtonHold();
     /** 今向かっている階の呼びが取り消されたので、着いても戸を開けないか。サーバーだけで使う。 */
     private boolean skipDoorsOnArrival;
     /** 車椅子用操作盤・乗場の車椅子用ボタンで登録された呼び。 */
@@ -848,6 +846,39 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
     }
 
     @Override
+    public void pressButton(int index, UUID player) {
+        if (buttons.get(index).kind() == ButtonLayout.Kind.CLOSE) {
+            closeButton.release(player, index);
+            if (!door.isNudging() && (door.state() == DoorState.OPEN || door.state() == DoorState.OPENING)) {
+                closeButton.press(player, index, level().getGameTime());
+            }
+        }
+        pressButton(index);
+    }
+
+    @Override
+    public void holdButton(int index, UUID player) {
+        if (buttons.get(index).kind() == ButtonLayout.Kind.CLOSE) {
+            long now = level().getGameTime();
+            if (closeButton.repeat(player, index, now) && door.startHeldClose(now)) {
+                syncDoor();
+            }
+        } else {
+            holdButton(index);
+        }
+    }
+
+    @Override
+    public void releaseButton(int index, UUID player) {
+        closeButton.release(player, index);
+        long now = level().getGameTime();
+        if (door.closeMode() == CloseMode.HELD_CLOSE && !closeButton.isHeld(now) && isBeamBlocked()) {
+            door.obstruct(now);
+            syncDoor();
+        }
+    }
+
+    @Override
     public void holdButton(int index) {
         // 開ボタンを押したままのあいだは、押し直して戸を開けておく
         if (buttons.get(index).kind() == ButtonLayout.Kind.OPEN) {
@@ -951,14 +982,16 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
             }
             return false;
         }
+        // ビームがすでに遮られていれば、閉動作とその直後の反転を繰り返さない。
+        boolean blocked = isBeamBlocked();
         // 閉ボタンでは、戸閉アナウンスを流しながらすぐに閉め始める。行先方向や、自動で閉めるときの戸閉アナウンスを
         // 流している間は、新しく流さない（別のアナウンスが流れていれば流し直さない）
-        if (announcements.doorClose() && !isSpeakingDirection(level().getGameTime()) && !door.isWaitingToClose()) {
+        if (!blocked && announcements.doorClose() && !isSpeakingDirection(level().getGameTime()) && !door.isWaitingToClose()) {
             announce(Announcement.doorClose());
         }
-        door.close(level().getGameTime());
+        door.close(level().getGameTime(), blocked);
         syncDoor();
-        return true;
+        return !blocked;
     }
 
     public boolean isCarCallLit(int floor) {
@@ -1137,6 +1170,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
             // 開ききっているあいだにビームが人を検知していたら、待機時間を数え直す（戸閉アナウンスも流さない）
             door.hold(now);
         }
+        boolean closeHeld = closeButton.isHeld(now);
         DoorController.Event doorEvent = door.tick(now);
         if (doorEvent == DoorController.Event.CLOSE_ANNOUNCED) {
             // 開放待機が終わった。戸閉アナウンスを流し終わってから閉め始める
@@ -1157,14 +1191,17 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
             }
         }
         announceDirectionIfChanged();
-        if (door.state() == DoorState.CLOSING && isDoorObstructed(now)) {
+        if (door.state() == DoorState.CLOSING && isDoorObstructed(now, closeHeld)) {
             door.obstruct(now);
+            closeButton.clear();
             doorChanged = true;
+        }
+        if (doorChanged && (door.isClosed() || door.state() == DoorState.CLOSING)) {
+            closeButton.clear();
         }
         if (doorChanged) {
             syncDoor();
         }
-        soundNudgingBuzzer(now);
 
         if (trip == null && door.isClosed() && !pendingSides.isEmpty()) {
             // 扉が開いているあいだに反対側で呼ばれていたら、発車せずにその側を開く
@@ -1490,7 +1527,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
      * 閉まりかけの戸を止めるものがあるかどうか。セーフティシュー（閉まりかけの戸板に生き物が触れている）か、
      * 多光軸ビームセンサー（かごの戸と乗場の戸の間の検知領域に生き物が入っている）。どちらも開いている側の出入口だけを見る。
      */
-    private boolean isDoorObstructed(long now) {
+    private boolean isDoorObstructed(long now, boolean closeHeld) {
         double fraction = door.fractionAt(now);
         List<AABB> panels = new ArrayList<>(10);
         for (Entrance entrance : openSides) {
@@ -1499,8 +1536,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
                     panels.add(CarShapes.toAabb(box, getX(), getY(), getZ()).inflate(SAFETY_SHOE_MARGIN));
                 }
             }
-            if (!door.isNudging()) {
-                // ナッジング中は多光軸ビームを使わず、セーフティシューだけで止める
+            if (!door.ignoresBeam(closeHeld)) {
                 panels.add(CarShapes.toAabb(CarShapes.beamZone(spec(), facing(), entrance), getX(), getY(), getZ()));
             }
         }
@@ -1611,19 +1647,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
         syncDoor();
     }
 
-    /** ナッジング中は、閉まりきるまでかごの中でブザーを断続的に鳴らす。 */
-    private void soundNudgingBuzzer(long now) {
-        if (!door.isNudging() || door.isClosed()) {
-            nextBuzzTick = Long.MIN_VALUE;
-            return;
-        }
-        if (now >= nextBuzzTick) {
-            level().playSound(null, getX(), getY() + BUZZER_HEIGHT, getZ(), ModSounds.NUDGE_BUZZER.get(), SoundSource.BLOCKS, 1.0F, 1.0F);
-            nextBuzzTick = now + BUZZER_INTERVAL_TICKS;
-        }
-    }
-
-    /** ナッジング（強制戸閉）中か。 */
+    /** ブザー付きの低速戸閉中か（自動の強制戸閉・閉ボタン長押し）。 */
     public boolean isNudging() {
         return door.isNudging();
     }
@@ -2020,6 +2044,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
     @Override
     public void onRemovedFromLevel() {
         super.onRemovedFromLevel();
+        closeButton.clear();
         ElevatorTracker.remove(this);
     }
 
@@ -2153,6 +2178,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
         tag.putInt("Dwell", door.dwellTicks());
         tag.putBoolean("Slow", door.isSlowClose());
         tag.putBoolean("Nudge", door.isNudging());
+        tag.putBoolean("HeldClose", door.closeMode() == CloseMode.HELD_CLOSE);
         tag.putBoolean("Extend", door.isExtended());
         return tag;
     }
@@ -2176,9 +2202,11 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
     }
 
     private static void readDoor(CompoundTag tag, DoorController door) {
+        CloseMode mode = tag.getBoolean("HeldClose") ? CloseMode.HELD_CLOSE
+                : tag.getBoolean("Nudge") ? CloseMode.AUTOMATIC_NUDGE : CloseMode.NORMAL;
         door.restore(parseEnum(DoorState.class, tag.getString("State"), DoorState.CLOSED),
                 tag.getLong("StartTick"), tag.getDouble("StartFraction"), tag.getInt("Dwell"), tag.getBoolean("Slow"),
-                tag.getBoolean("Nudge"), tag.getBoolean("Extend"));
+                mode, tag.getBoolean("Extend"));
     }
 
     private static byte sideMask(Set<Entrance> sides) {

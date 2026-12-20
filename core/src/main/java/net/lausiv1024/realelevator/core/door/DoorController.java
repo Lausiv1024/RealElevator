@@ -61,8 +61,12 @@ public final class DoorController {
     private int dwellTicks;
     /** 車椅子用のボタンで開いたので、ゆっくり閉じるか。 */
     private boolean slowClose;
-    /** ナッジング中か。閉まりきると終わる。 */
-    private boolean nudging;
+    /** 自動の強制戸閉と閉ボタン長押しは同じ速度だが、反転後の扱いが違う。 */
+    public enum CloseMode {
+        NORMAL, AUTOMATIC_NUDGE, HELD_CLOSE
+    }
+
+    private CloseMode closeMode = CloseMode.NORMAL;
     /** 開延長中か。 */
     private boolean extended;
     /** 閉まりきってから開き始めたゲーム時刻。サーバーだけが使う。 */
@@ -87,7 +91,7 @@ public final class DoorController {
      * @param slowClose 車椅子用のボタンで開いたか（ゆっくり閉じる）
      */
     public void open(long now, int dwellTicks, boolean slowClose) {
-        if (nudging) {
+        if (isNudging()) {
             // ナッジング中は開く操作を受け付けない
             return;
         }
@@ -135,7 +139,7 @@ public final class DoorController {
      * 検知がなくなってから待機時間がたつと閉め始める。反転の回数（ナッジング）には数えない。
      */
     public void hold(long now) {
-        if (state == DoorState.OPEN && !nudging && !extended) {
+        if (state == DoorState.OPEN && !isNudging() && !extended) {
             startTick = now;
             closeAt = -1;
         }
@@ -146,7 +150,7 @@ public final class DoorController {
      * 閉まっている戸は先に {@link #open} で開いておくこと。強制戸閉中は受け付けない。
      */
     public void extend(long now) {
-        if (nudging || (state != DoorState.OPEN && state != DoorState.OPENING)) {
+        if (isNudging() || (state != DoorState.OPEN && state != DoorState.OPENING)) {
             return;
         }
         extended = true;
@@ -172,10 +176,35 @@ public final class DoorController {
 
     /** 閉ボタン。開放待機中なら、待機時間を打ち切り、戸閉アナウンスも待たずにすぐに閉じ始める。 */
     public void close(long now) {
+        close(now, false);
+    }
+
+    /** すでにビームが遮られていれば閉め始めない。押し直しても反転回数は増えない。 */
+    public void close(long now, boolean beamBlocked) {
         extended = false;
         if (state == DoorState.OPEN) {
-            startClosing(now);
+            if (beamBlocked) {
+                hold(now);
+            } else {
+                startClosing(now);
+            }
         }
+    }
+
+    /** 閉ボタンを5秒押し続けた。全開からブザー付きの低速戸閉を始める。 */
+    public boolean startHeldClose(long now) {
+        if (state != DoorState.OPEN || isNudging()) {
+            return false;
+        }
+        extended = false;
+        closeMode = CloseMode.HELD_CLOSE;
+        startClosing(now);
+        return true;
+    }
+
+    /** 長押しで始めた戸閉では、手を離した瞬間からビームが再び効く。 */
+    public boolean ignoresBeam(boolean closeHeld) {
+        return closeMode == CloseMode.AUTOMATIC_NUDGE || (closeMode == CloseMode.HELD_CLOSE && closeHeld);
     }
 
     /** 戸閉アナウンスを流して、閉め始めるのを待っているところか。 */
@@ -188,21 +217,26 @@ public final class DoorController {
         this.closeAnnouncementTicks = Math.max(0, ticks);
     }
 
-    /** セーフティシューが物に触れた。閉動作中なら開き直す。待機時間は元の呼びのものを使う。 */
+    /** シューまたは有効なビームで検知した。閉動作中なら、今の閉じる速さで開き具合を求めてから開き直す。 */
     public void obstruct(long now) {
         if (state == DoorState.CLOSING) {
-            reversals++;
-            // 開き具合は今の閉じる速さで求めてから開き直す。ナッジングは、この開き直しが終わってから始める
             reopen(now, dwellTicks, slowClose);
-            if (reversals >= NUDGE_REVERSALS && !nudging) {
+            if (closeMode == CloseMode.HELD_CLOSE) {
+                // 手を離したときやシューでの反転を自動の強制戸閉に移行させない。
+                closeMode = CloseMode.NORMAL;
+            } else if (!isNudging() && ++reversals >= NUDGE_REVERSALS) {
                 nudgePending = true;
             }
         }
     }
 
-    /** ナッジング中か。 */
+    public CloseMode closeMode() {
+        return closeMode;
+    }
+
+    /** ブザー付き低速戸閉中か。開く操作はどちらのモードでも無効。 */
     public boolean isNudging() {
-        return nudging;
+        return closeMode != CloseMode.NORMAL;
     }
 
     /** 時間の経過による遷移を進める。 */
@@ -216,7 +250,7 @@ public final class DoorController {
                     if (nudgePending) {
                         // 反転の開き直しが終わったので、ナッジングで閉め始める
                         nudgePending = false;
-                        nudging = true;
+                        closeMode = CloseMode.AUTOMATIC_NUDGE;
                         extended = false;
                         startClosing(now);
                         return Event.NUDGING_STARTED;
@@ -225,7 +259,7 @@ public final class DoorController {
                 }
             }
             case OPEN -> {
-                if (nudging) {
+                if (isNudging()) {
                     // ナッジング中は、開ききったらすぐにまた閉める
                     startClosing(now);
                     return Event.STATE_CHANGED;
@@ -240,7 +274,7 @@ public final class DoorController {
                     startTick = now - dwellTicks;
                 }
                 if (now - openedAt >= NUDGE_OPEN_TICKS) {
-                    nudging = true;
+                    closeMode = CloseMode.AUTOMATIC_NUDGE;
                     startClosing(now);
                     return Event.NUDGING_STARTED;
                 }
@@ -263,7 +297,7 @@ public final class DoorController {
                     state = DoorState.CLOSED;
                     startTick = now;
                     startFraction = 0;
-                    nudging = false;
+                    closeMode = CloseMode.NORMAL;
                     nudgePending = false;
                     reversals = 0;
                     return Event.STATE_CHANGED;
@@ -302,9 +336,13 @@ public final class DoorController {
 
     /** サーバーから届いた状態をそのまま反映する（クライアント用、読み込み用）。 */
     public void restore(DoorState state, long startTick, double startFraction, int dwellTicks, boolean slowClose, boolean nudging, boolean extended) {
+        restore(state, startTick, startFraction, dwellTicks, slowClose, nudging ? CloseMode.AUTOMATIC_NUDGE : CloseMode.NORMAL, extended);
+    }
+
+    public void restore(DoorState state, long startTick, double startFraction, int dwellTicks, boolean slowClose, CloseMode closeMode, boolean extended) {
         this.extended = extended;
         this.slowClose = slowClose;
-        this.nudging = nudging;
+        this.closeMode = closeMode;
         this.openedAt = startTick;
         this.reversals = 0;
         this.nudgePending = false;
@@ -329,7 +367,7 @@ public final class DoorController {
 
     private double closingDuration() {
         int ticks = slowClose ? timing.wheelchairCloseTicks() : timing.closeTicks();
-        return startFraction * (nudging ? Math.max(ticks, NUDGE_CLOSE_TICKS) : ticks);
+        return startFraction * (isNudging() ? Math.max(ticks, NUDGE_CLOSE_TICKS) : ticks);
     }
 
     private double progress(double tick, double duration) {
@@ -354,7 +392,7 @@ public final class DoorController {
 
     /** 群管理で乗車できる戸として優先する期間。閉動作中は戸の移動量が8割に達するまで。 */
     public boolean isBoarding(long now) {
-        return !nudging && switch (state) {
+        return !isNudging() && switch (state) {
             case OPENING, OPEN -> true;
             case CLOSING -> fractionAt(now) >= 0.2;
             case CLOSED -> false;

@@ -294,6 +294,60 @@ class DoorControllerTest {
     }
 
     @Test
+    void tappingCloseWhileBlockedNeverCountsAsReversalsButStillTimesOut() {
+        DoorController door = new DoorController(TIMING);
+        door.open(0, 40);
+        door.tick(40);
+        for (int t = 40; t < DoorController.NUDGE_OPEN_TICKS; t++) {
+            door.close(t, true);
+            door.tick(t);
+            assertEquals(DoorState.OPEN, door.state());
+        }
+        assertEquals(DoorController.Event.NUDGING_STARTED, door.tick(DoorController.NUDGE_OPEN_TICKS));
+        assertTrue(door.ignoresBeam(false));
+    }
+
+    @Test
+    void heldCloseUsesNudgeSpeedAndRestoresTheBeamWithoutChangingSpeed() {
+        DoorController door = new DoorController(TIMING);
+        door.open(0, 200, true);
+        door.tick(40);
+        assertTrue(door.startHeldClose(140));
+        assertTrue(door.ignoresBeam(true));
+        assertFalse(door.ignoresBeam(false));
+        door.open(170, 40);
+        assertEquals(DoorState.CLOSING, door.state());
+        assertEquals(0.5, door.fractionAt(190), EPS);
+        DoorController client = new DoorController(TIMING);
+        client.restore(door.state(), door.startTick(), door.startFraction(), door.dwellTicks(), door.isSlowClose(), door.closeMode(), false);
+        assertEquals(door.fractionAt(215), client.fractionAt(215), EPS);
+        assertFalse(client.ignoresBeam(false));
+        door.tick(239);
+        assertTrue(door.isNudging());
+        door.tick(240);
+        assertTrue(door.isClosed());
+        assertFalse(door.isNudging());
+    }
+
+    @Test
+    void manualCloseReversalStopsTheBuzzerAndDoesNotBecomeAutomaticNudging() {
+        DoorController door = new DoorController(TIMING);
+        door.open(0, 80);
+        door.tick(40);
+        for (int i = 0; i < DoorController.NUDGE_REVERSALS; i++) {
+            long start = 140 + i * 180;
+            door.hold(start);
+            assertTrue(door.startHeldClose(start));
+            door.obstruct(start + 50);
+            assertFalse(door.isNudging());
+            assertEquals(0.5, door.fractionAt(start + 50), EPS);
+            assertEquals(DoorState.OPENING, door.state());
+            door.tick(start + 71);
+            assertEquals(DoorState.OPEN, door.state());
+        }
+    }
+
+    @Test
     void fiveReversalsInARowStartNudging() {
         DoorController door = new DoorController(TIMING);
         door.open(0, TIMING.dwellTicks(CallType.CAR));
