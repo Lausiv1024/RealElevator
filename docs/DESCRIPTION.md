@@ -18,7 +18,7 @@ Build Japanese-style elevators in Minecraft 1.21.1 with NeoForge. Customize the 
 
 Call a car from the hall, choose a floor inside, and watch the doors start to open just before you arrive. The control panels, indicators and fittings use Minecraft's 16px pixel-art style.
 
-> ⚠️ This mod is currently in **beta** (1.0.0-beta). Please back up your worlds and report any issues you find.
+> **Version 1.0.1** for Minecraft 1.21.1. Please back up your worlds before updating and report any issues you find.
 
 ## Features
 
