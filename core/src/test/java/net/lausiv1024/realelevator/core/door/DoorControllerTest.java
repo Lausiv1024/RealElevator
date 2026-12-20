@@ -28,6 +28,24 @@ class DoorControllerTest {
     }
 
     @Test
+    void boardingUsesTheDoorOpeningRatherThanElapsedClosingTime() {
+        for (boolean wheelchair : new boolean[] {false, true}) {
+            DoorController door = new DoorController(TIMING);
+            assertFalse(door.isBoarding(0));
+            door.open(0, 80, wheelchair);
+            assertTrue(door.isBoarding(0));
+            int start = TIMING.openTicks();
+            door.tick(start);
+            assertTrue(door.isBoarding(start));
+            door.close(start);
+            int duration = wheelchair ? TIMING.wheelchairCloseTicks() : TIMING.closeTicks();
+            // 閉動作は余弦曲線なので、時間の約70.5%で戸の移動量が80%になる。
+            assertTrue(door.isBoarding(start + duration * 70 / 100));
+            assertFalse(door.isBoarding(start + duration * 74 / 100));
+        }
+    }
+
+    @Test
     void fullCycleOpensWaitsAndCloses() {
         DoorController door = new DoorController(TIMING);
         assertTrue(door.isClosed());

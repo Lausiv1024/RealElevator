@@ -357,7 +357,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
 
     /**
      * 群管理で、位置 floorY の乗場呼びの割り当てを考えるときの様子。止まる予定の階は、かご呼びと乗場呼びのある階。
-     * その階に止まらないか、休止中なら、応えられない。
+     * その階に止まらないか、休止中か、その階から発車待ちなら、割り当てない。
      */
     public GroupDispatcher.CarState groupState(double floorY) {
         List<Double> stops = new ArrayList<>();
@@ -368,7 +368,8 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
                 }
             }
         }
-        boolean available = control != null && !resting && floorIndexAt(floorY) >= 0;
+        int floor = floorIndexAt(floorY);
+        boolean available = control != null && !resting && floor >= 0 && !isDepartingFrom(floor);
         TravelDirection direction = control != null ? control.direction() : TravelDirection.NONE;
         return new GroupDispatcher.CarState(yAt(level().getGameTime()), direction, speed.limits().maxVelocity(),
                 door.isClosed() ? 0 : OPEN_DOOR_SECONDS, stops, available);
@@ -576,6 +577,21 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
         return trip == null || landingOpened;
     }
 
+    private boolean isDepartingFrom(int floor) {
+        return departureTick >= 0 && floor == currentFloor;
+    }
+
+    /** 全閉後、発車を決めた時点から開く操作を受け付けない。行先がなく待機中なら開けられる。 */
+    private boolean canOpenDoor() {
+        return !level().isClientSide && isStoppedForCalls() && departureTick < 0;
+    }
+
+    /** ランディングオープンで到着扱いになった時点から、同方向の乗場呼びにその場で応えられる。 */
+    boolean isBoarding(int floor, TravelDirection direction, Entrance side) {
+        return !resting && control != null && control.direction() == direction && isStoppedForCalls()
+                && currentFloor == floor && openSides.contains(side) && door.isBoarding(level().getGameTime());
+    }
+
     /**
      * 乗場の扉が、床面のY座標 y の階でかごの戸と一緒に動くか。着床しているとき（ランディングオープンでは、
      * 着床の直前に戸が開き始めたときから）その階の扉だけが動く。クライアントでも、同期した走行情報と戸の状態から決まる。
@@ -633,7 +649,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
      * @param wheelchair 車椅子用操作盤で押したか（着いたら開放待機を延ばし、ゆっくり閉じる）
      */
     private PressResult pressCarCall(int floor, Entrance side, boolean wheelchair) {
-        if (level().isClientSide || control == null || resting) {
+        if (level().isClientSide || control == null || resting || isDepartingFrom(floor)) {
             return PressResult.INVALID;
         }
         PressResult result = control.pressCar(floor, currentFloor, isStoppedForCalls());
@@ -741,7 +757,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
      * @param wheelchair 乗場の車椅子用ボタンで押したか（応えたときに開放待機を延ばし、ゆっくり閉じる）
      */
     public PressResult pressHallCall(int floor, TravelDirection direction, Entrance side, boolean wheelchair) {
-        if (level().isClientSide || control == null || resting) {
+        if (level().isClientSide || control == null || resting || (isDepartingFrom(floor) && control.direction() == direction)) {
             return PressResult.INVALID;
         }
         PressResult result = control.pressHall(floor, direction, currentFloor, isStoppedForCalls());
@@ -854,7 +870,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
 
     /** 側 side の操作盤の開ボタン。その側の扉を開く（反対側が開いていれば、閉まってから）。走行中は効かない。 */
     public boolean openDoor(Entrance side) {
-        if (level().isClientSide || !isStoppedForCalls()) {
+        if (!canOpenDoor()) {
             return false;
         }
         requestOpen(side, CallType.CAR, false);
@@ -863,7 +879,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
 
     /** 車椅子用操作盤の開ボタン。今（または最後に）開いた側の扉を開き、開放待機を延ばしてゆっくり閉じる。走行中は効かない。 */
     public boolean openDoorForWheelchair() {
-        if (level().isClientSide || !isStoppedForCalls()) {
+        if (!canOpenDoor()) {
             return false;
         }
         requestOpen(openSides.isEmpty() ? Entrance.FRONT : openSides.iterator().next(), CallType.CAR, true);
@@ -881,7 +897,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
      * @param wheelchair 車椅子用のボタンで開いたか（開放待機を延ばし、ゆっくり閉じる）
      */
     private boolean openDoor(CallType callType, boolean wheelchair) {
-        if (level().isClientSide || !isStoppedForCalls()) {
+        if (!canOpenDoor()) {
             return false;
         }
         Set<Entrance> available = entrancesAt(currentFloor);
@@ -896,7 +912,7 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
 
     /** 側 side の操作盤の開延長ボタン。戸を開き、全開になってから60秒開けておく。走行中は効かない。 */
     public boolean extendDoor(Entrance side) {
-        if (level().isClientSide || !isStoppedForCalls() || !requestOpen(side, CallType.CAR, false)) {
+        if (!canOpenDoor() || !requestOpen(side, CallType.CAR, false)) {
             return false;
         }
         door.extend(level().getGameTime());
@@ -1182,9 +1198,9 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
                 departureTick = -1;
                 serveCurrentFloor(now);
             } else if (next >= 0) {
-                // 発車を決めてから、少し遅れて動き始める
+                // 普通仕様は起動まで待ち、高速仕様はこのtickで発車する。
                 if (departureTick < 0) {
-                    departureTick = now + OperationTiming.START_DELAY_TICKS;
+                    departureTick = now + OperationTiming.startDelayTicks(speed.spec());
                 }
                 if (now >= departureTick) {
                     departureTick = -1;
@@ -1195,7 +1211,6 @@ public class ElevatorCarEntity extends Entity implements ButtonHost {
                 departureTick = -1;
             }
         } else if (trip == null) {
-            // 戸が開き直したら発車を取りやめる
             departureTick = -1;
         }
     }

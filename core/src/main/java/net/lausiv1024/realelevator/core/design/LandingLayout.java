@@ -249,18 +249,8 @@ public final class LandingLayout {
             }
         }
         Lamp lamp = lamp();
-        if (lamp != null && lamp.plated()) {
-            int m = LANTERN_PLATE_MARGIN_PX;
-            // 脇が狭いときは、三方枠の範囲と枠からはみ出さないよう削る
-            double minX = Math.max(-half, lamp.minX() - m);
-            double maxX = Math.min(half, lamp.maxX() + m);
-            if (lamp.minX() >= rightOuter) {
-                minX = Math.max(minX, rightOuter);
-            }
-            if (lamp.maxX() <= leftOuter) {
-                maxX = Math.min(maxX, leftOuter);
-            }
-            parts.add(new Part(Type.LANTERN_PLATE, box(minX, lamp.minY() - m, maxX, lamp.maxY() + m, face, face + PX)));
+        if (lamp != null && lamp.plate() != null) {
+            parts.add(new Part(Type.LANTERN_PLATE, lamp.plate()));
         }
         return parts;
     }
@@ -301,8 +291,7 @@ public final class LandingLayout {
         Lamp lamp = lamp();
         if (lamp != null && isLampOnWall()) {
             // 背面プレートがあればその大きさ、なければランプの大きさ
-            Box plate = parts().stream().filter(p -> p.type() == Type.LANTERN_PLATE).map(Part::box).findFirst()
-                    .orElse(box(lamp.minX(), lamp.minY(), lamp.maxX(), lamp.maxY(), 0, 0));
+            Box plate = lamp.plate() != null ? lamp.plate() : box(lamp.minX(), lamp.minY(), lamp.maxX(), lamp.maxY(), 0, 0);
             housings.add(new Box(plate.minX(), plate.minY(), z0, plate.maxX(), plate.maxY(), z1));
         }
         if (fixtures.hasHallIndicator() && fixtures.hallIndicator() == HallIndicator.OVER_DOOR && landing.frame() == FrameStyle.THIN) {
@@ -422,30 +411,45 @@ public final class LandingLayout {
         };
     }
 
-    /** ランプ全体の長方形 [px] と、ランプの裏の面の Z、背面プレートを付けるか。 */
-    private record Lamp(double minX, double minY, double maxX, double maxY, double z, boolean plated, boolean vertical) {
+    /** ランプ全体の長方形 [px] と、ランプの裏の面の Z、背面プレート（なければ null）。 */
+    private record Lamp(double minX, double minY, double maxX, double maxY, double z, Box plate, boolean vertical) {
+    }
+
+    private Lamp wallLamp(double minX, double minY, double maxX, double maxY, boolean vertical) {
+        if (!landing.lanternPlate()) {
+            return new Lamp(minX, minY, maxX, maxY, face, null, vertical);
+        }
+        // 狭い脇では先にプレートを壁の範囲に収め、その実幅の中央にランプを載せる。
+        int m = LANTERN_PLATE_MARGIN_PX;
+        double left = Math.max(minX >= rightOuter ? rightOuter : -half, minX - m);
+        double right = Math.min(maxX <= leftOuter ? leftOuter : half, maxX + m);
+        Box plate = box(left, minY - m, right, maxY + m, face, face + PX);
+        double offset = (left + right - minX - maxX) / 2;
+        return new Lamp(minX + offset, minY, maxX + offset, maxY, plate.maxZ(), plate, vertical);
     }
 
     private Lamp lamp() {
         int height = LANTERN_SECTION_PX * 2 + 1;
-        boolean plate = landing.lanternPlate();
-        double onWall = plate ? face + PX : face;
         return switch (fixtures.hallLantern()) {
             case NONE -> null;
             case BESIDE_DOOR -> {
-                double maxX = leftOuter - PANEL_GAP_PX - (plate ? LANTERN_PLATE_MARGIN_PX : 0);
-                yield new Lamp(maxX - LANTERN_WIDTH_PX, LANTERN_BOTTOM_PX, maxX, LANTERN_BOTTOM_PX + height, onWall, plate, true);
+                double maxX = leftOuter - PANEL_GAP_PX - (landing.lanternPlate() ? LANTERN_PLATE_MARGIN_PX : 0);
+                yield wallLamp(maxX - LANTERN_WIDTH_PX, LANTERN_BOTTOM_PX, maxX, LANTERN_BOTTOM_PX + height, true);
             }
-            case RIGHT_OF_DOOR -> new Lamp(column - LANTERN_WIDTH_PX / 2.0, LANTERN_BOTTOM_PX, column + LANTERN_WIDTH_PX / 2.0,
-                    LANTERN_BOTTOM_PX + height, embedded ? surface : onWall, plate && !embedded, true);
+            case RIGHT_OF_DOOR -> {
+                double left = column - LANTERN_WIDTH_PX / 2.0;
+                double right = column + LANTERN_WIDTH_PX / 2.0;
+                yield embedded ? new Lamp(left, LANTERN_BOTTOM_PX, right, LANTERN_BOTTOM_PX + height, surface, null, true)
+                        : wallLamp(left, LANTERN_BOTTOM_PX, right, LANTERN_BOTTOM_PX + height, true);
+            }
             case OVER_DOOR -> {
                 if (landing.frame() == FrameStyle.FASCIA) {
                     boolean indicatorBelow = fixtures.hasHallIndicator() && fixtures.hallIndicator() == HallIndicator.OVER_DOOR;
                     int bottom = indicatorBelow ? overDoorIndicatorBottom() + FloorIndicator.OVER_DOOR_HEIGHT_PX + 1 : entranceTop + 1;
-                    yield new Lamp(entranceMin, bottom, entranceMax, bottom + OVER_SECTION_PX * 2, frameFront(), false, false);
+                    yield new Lamp(entranceMin, bottom, entranceMax, bottom + OVER_SECTION_PX * 2, frameFront(), null, false);
                 }
                 int bottom = entranceTop + FRAME_PX + 1 + LANTERN_PLATE_MARGIN_PX;
-                yield new Lamp(entranceMin, bottom, entranceMax, bottom + OVER_SECTION_PX * 2, onWall, plate, false);
+                yield wallLamp(entranceMin, bottom, entranceMax, bottom + OVER_SECTION_PX * 2, false);
             }
         };
     }

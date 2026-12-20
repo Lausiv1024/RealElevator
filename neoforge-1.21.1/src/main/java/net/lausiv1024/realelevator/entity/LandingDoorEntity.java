@@ -241,7 +241,7 @@ public class LandingDoorEntity extends Entity implements ButtonHost {
         ElevatorCarEntity car = car();
         if (car != null) {
             Button button = buttons().get(index);
-            // 群管理では、いちばん早く着くかごに割り当てる
+            // 群管理では、この階で同方向に乗車できるかごを優先する
             ElevatorGroups.pressHallCall(car, button.floor(), direction(button), entrance(), button.wheelchair());
         }
     }
@@ -251,8 +251,8 @@ public class LandingDoorEntity extends Entity implements ButtonHost {
         ElevatorCarEntity car = car();
         int floor = floorIndex();
         if (car != null && floor >= 0) {
-            // 押したままのあいだは、この階に止まっているかごの戸を開けておく
-            car.holdHallButton(floor, entrance(), buttons().get(index).wheelchair());
+            Button button = buttons().get(index);
+            ElevatorGroups.holdHallButton(car, floor, direction(button), entrance(), button.wheelchair());
         }
     }
 

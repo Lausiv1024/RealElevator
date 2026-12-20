@@ -432,13 +432,38 @@ public class ElevatorCarGameTests {
             if (car.doorState() == DoorState.CLOSED && closedAt.get() < 0) {
                 closedAt.set(now);
             }
+            if (closedAt.get() >= 0 && !car.isMoving() && !departed.get()) {
+                car.holdButton(indexOf(car.buttons(), ButtonLayout.Kind.OPEN, -1));
+                helper.assertTrue(!car.openDoorForWheelchair() && !car.extendDoor(Entrance.FRONT), "open accepted during start delay");
+                helper.assertTrue(car.pressCarCall(0) == PressResult.INVALID, "current floor reopened the doors");
+                helper.assertTrue(car.pressHallCall(0, TravelDirection.UP) == PressResult.INVALID, "hall call reopened the doors");
+                helper.assertTrue(car.doorState() == DoorState.CLOSED, "door reopened during start delay");
+            }
             if (car.isMoving() && !departed.getAndSet(true)) {
                 // 戸が閉まってから少し遅れて動き始める
-                helper.assertTrue(now - closedAt.get() >= OperationTiming.START_DELAY_TICKS,
+                helper.assertTrue(now - closedAt.get() == OperationTiming.START_DELAY_TICKS,
                         "departed " + (now - closedAt.get()) + " ticks after the door closed");
             }
         });
         helper.succeedWhen(() -> helper.assertTrue(car.getY() == upperY && !car.isMoving(), "not arrived yet"));
+    }
+
+    /** 高速・超高速では全閉になったtickに発車する。 */
+    @GameTest(template = TEMPLATE, timeoutTicks = 300)
+    public static void highSpeedDepartsAsSoonAsDoorsClose(GameTestHelper helper) {
+        double x = helper.absolutePos(LOWER).getX() + 0.5;
+        ElevatorCarEntity high = spawnGroupCar(helper, x - 4, 0, SpeedSpec.HIGH, 0, RISE);
+        ElevatorCarEntity ultra = spawnGroupCar(helper, x + 4, 0, SpeedSpec.ULTRA_HIGH, 0, RISE);
+        for (ElevatorCarEntity car : List.of(high, ultra)) {
+            car.pressHallCall(0, TravelDirection.UP);
+            car.pressCarCall(1);
+        }
+        helper.onEachTick(() -> {
+            for (ElevatorCarEntity car : List.of(high, ultra)) {
+                helper.assertTrue(car.isMoving() == (car.doorState() == DoorState.CLOSED), "wrong departure tick: " + car.speed());
+            }
+        });
+        helper.succeedWhen(() -> helper.assertTrue(high.isMoving() && ultra.isMoving(), "not departed yet"));
     }
 
     /** 閉まりかけの戸に物が触れると開き直し、取り除くと閉じる。 */
@@ -583,6 +608,7 @@ public class ElevatorCarGameTests {
         ElevatorCarEntity car = spawn(helper, 0, SpeedSpec.NORMAL_HIGH, 0, RISE).car();
         int open = indexOf(car.buttons(), ButtonLayout.Kind.OPEN, -1);
         car.pressButton(open);
+        car.pressCarCall(1);
         long openedAt = helper.getLevel().getGameTime();
         AtomicLong nudgedAt = new AtomicLong(-1);
         AtomicLong closedAt = new AtomicLong(-1);
@@ -595,9 +621,9 @@ public class ElevatorCarGameTests {
             if (nudgedAt.get() >= 0 && closedAt.get() < 0 && car.doorState() == DoorState.CLOSED) {
                 closedAt.set(now);
             }
-            if ((now - openedAt) % 4 == 0 && closedAt.get() < 0) {
-                // 押し続けると、4tickごとに押される（ナッジング中は効かない）
-                car.pressButton(open);
+            if ((now - openedAt) % 4 == 0) {
+                // 強制戸閉から全閉後の発車待ちまで、開ボタンを押し続ける。
+                car.holdButton(open);
             }
         });
         helper.succeedWhen(() -> {
@@ -607,6 +633,7 @@ public class ElevatorCarGameTests {
             helper.assertTrue(Math.abs(waited - DoorController.NUDGE_OPEN_TICKS) <= 2, "nudging started after " + waited + " ticks");
             long closing = closedAt.get() - nudgedAt.get();
             helper.assertTrue(Math.abs(closing - DoorController.NUDGE_CLOSE_TICKS) <= 2, "closing took " + closing + " ticks");
+            helper.assertTrue(car.isMoving(), "held open button prevented departure after nudging");
         });
     }
 
@@ -893,6 +920,10 @@ public class ElevatorCarGameTests {
 
     /** 群管理のための、扉なしのかご。停止階は floors（下階からの高さ）で、start 番目の階に置く。 */
     private static ElevatorCarEntity spawnGroupCar(GameTestHelper helper, double x, int start, int... rises) {
+        return spawnGroupCar(helper, x, start, SpeedSpec.NORMAL_HIGH, rises);
+    }
+
+    private static ElevatorCarEntity spawnGroupCar(GameTestHelper helper, double x, int start, SpeedSpec speed, int... rises) {
         BlockPos lower = helper.absolutePos(LOWER);
         int[] floors = new int[rises.length];
         for (int i = 0; i < rises.length; i++) {
@@ -903,9 +934,89 @@ public class ElevatorCarGameTests {
             throw new IllegalStateException("failed to create the car");
         }
         car.moveTo(x, floors[start], lower.getZ() + 0.5, 0, 0);
-        car.setup(MODEL, Direction.SOUTH, floors, SpeedSpec.NORMAL_HIGH);
+        car.setup(MODEL, Direction.SOUTH, floors, speed);
         helper.getLevel().addFreshEntity(car);
         return car;
+    }
+
+    /** 別の乗場で押しても、同じ高さ・向きで戸を開けているかごが優先される。 */
+    @GameTest(template = TEMPLATE, timeoutTicks = 450)
+    public static void groupReopensTheArrivedCarUntilEightyPercentClosed(GameTestHelper helper) {
+        double x = helper.absolutePos(LOWER).getX() + 0.5;
+        ElevatorCarEntity arrived = spawnGroupCar(helper, x - 4, 1, 0, 4, 8);
+        ElevatorCarEntity idle = spawnGroupCar(helper, x + 4, 0, 4, 8);
+        ElevatorGroups.join(arrived, idle);
+        arrived.pressHallCall(1, TravelDirection.UP);
+        AtomicBoolean reopened = new AtomicBoolean();
+        helper.onEachTick(() -> {
+            if (arrived.doorState() == DoorState.OPEN) {
+                if (!reopened.get()) {
+                    ElevatorGroups.pressHallCall(idle, 0, TravelDirection.UP, Entrance.FRONT, false);
+                    helper.assertTrue(idle.doorState() == DoorState.CLOSED, "idle car opened while another car was boarding");
+                }
+                arrived.closeDoor();
+            } else if (arrived.doorState() == DoorState.CLOSING && !reopened.get()) {
+                double fraction = arrived.doorFractionAt(helper.getLevel().getGameTime());
+                if (fraction <= 0.25) {
+                    helper.assertTrue(fraction >= 0.2, "missed the reopening window");
+                    ElevatorGroups.pressHallCall(idle, 0, TravelDirection.UP, Entrance.FRONT, false);
+                    helper.assertTrue(arrived.doorState() == DoorState.OPENING && idle.doorState() == DoorState.CLOSED,
+                            "same-direction call did not reopen the arrived car");
+                    reopened.set(true);
+                }
+            }
+        });
+        helper.succeedWhen(() -> {
+            helper.assertTrue(reopened.get() && arrived.doorState() == DoorState.CLOSING
+                    && arrived.doorFractionAt(helper.getLevel().getGameTime()) < 0.2, "not past the threshold yet");
+            ElevatorGroups.pressHallCall(idle, 0, TravelDirection.UP, Entrance.FRONT, false);
+            helper.assertTrue(idle.doorState() == DoorState.OPENING && arrived.doorState() == DoorState.CLOSING,
+                    "normal dispatch should resume after 80% closed");
+        });
+    }
+
+    /** ランディングオープンで最上階に着いた機は下りに反転する。隣の乗場で押し続けてもこの機を開けておく。 */
+    @GameTest(template = TEMPLATE, timeoutTicks = 450)
+    public static void groupCanBoardDuringLandingOpenAndHoldFromAnotherLanding(GameTestHelper helper) {
+        Elevator idle = spawn(helper, 1, SpeedSpec.NORMAL_LOW, 0, RISE);
+        LandingDoorEntity landing = idle.landingDoors().get(1);
+        int down = indexOf(landing.buttons(), ButtonLayout.Kind.HALL_DOWN, 1);
+        ElevatorCarEntity arriving = spawnGroupCar(helper, idle.car().getX() + 5, 0, 0, RISE);
+        ElevatorGroups.join(arriving, idle.car());
+        arriving.setLandingOpen(true);
+        arriving.pressCarCall(1);
+        AtomicLong pressed = new AtomicLong(-1);
+        helper.onEachTick(() -> {
+            if (pressed.get() < 0 && arriving.doorState() == DoorState.OPENING) {
+                helper.assertTrue(arriving.isMoving(), "expected landing open");
+                landing.pressButton(down);
+                pressed.set(helper.getTick());
+            }
+            if (pressed.get() >= 0 && helper.getTick() % 4 == 0) {
+                landing.holdButton(down);
+                helper.assertTrue(idle.car().doorState() == DoorState.CLOSED, "idle car should not open");
+            }
+        });
+        helper.succeedWhen(() -> {
+            helper.assertTrue(pressed.get() >= 0 && helper.getTick() - pressed.get() >= 150, "still holding");
+            helper.assertTrue(arriving.doorState() == DoorState.OPEN, "other landing did not keep the arrived car open");
+        });
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 300)
+    public static void groupSkipsTheDepartingCarAtItsOwnFloor(GameTestHelper helper) {
+        double x = helper.absolutePos(LOWER).getX() + 0.5;
+        ElevatorCarEntity leaving = spawnGroupCar(helper, x - 4, 0, 0, RISE);
+        ElevatorCarEntity other = spawnGroupCar(helper, x + 4, 1, 0, RISE);
+        ElevatorGroups.join(leaving, other);
+        leaving.pressHallCall(0, TravelDirection.UP);
+        leaving.pressCarCall(1);
+        helper.succeedWhen(() -> {
+            helper.assertTrue(leaving.doorState() == DoorState.CLOSED && !leaving.isMoving(), "waiting for start delay");
+            ElevatorGroups.pressHallCall(leaving, 0, TravelDirection.UP, Entrance.FRONT, false);
+            helper.assertTrue(other.isHallCallLit(0, TravelDirection.UP) && leaving.doorState() == DoorState.CLOSED,
+                    "the other car should take the call");
+        });
     }
 
     /** 群管理：乗場呼びは、着くまでの時間がいちばん短いかごに割り当て、群のすべての乗場で応答灯が点く。 */

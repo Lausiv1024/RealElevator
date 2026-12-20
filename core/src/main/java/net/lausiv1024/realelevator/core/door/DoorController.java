@@ -352,6 +352,15 @@ public final class DoorController {
         return state == DoorState.CLOSED;
     }
 
+    /** 群管理で乗車できる戸として優先する期間。閉動作中は戸の移動量が8割に達するまで。 */
+    public boolean isBoarding(long now) {
+        return !nudging && switch (state) {
+            case OPENING, OPEN -> true;
+            case CLOSING -> fractionAt(now) >= 0.2;
+            case CLOSED -> false;
+        };
+    }
+
     public long startTick() {
         return startTick;
     }

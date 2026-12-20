@@ -318,6 +318,27 @@ class LandingLayoutTest {
 
     @ParameterizedTest
     @MethodSource("specs")
+    void lanternIsCenteredOnTheActualPlateEvenOnNarrowWalls(CarSpec spec) {
+        for (HallLanternPlacement placement : List.of(HallLanternPlacement.BESIDE_DOOR, HallLanternPlacement.RIGHT_OF_DOOR,
+                HallLanternPlacement.OVER_DOOR)) {
+            FixtureConfig config = FixtureConfig.DEFAULT.withGroupControl(true).withHallLantern(placement);
+            for (boolean longLabels : new boolean[] {false, true}) {
+                LandingLayout layout = LandingLayout.of(spec, config, Landing.DEFAULT.withFrame(FrameStyle.THIN), 0, longLabels);
+                Box plate = only(layout.parts(), Type.LANTERN_PLATE);
+                for (boolean terminal : new boolean[] {false, true}) {
+                    for (HallLantern.Section section : layout.lantern(terminal)) {
+                        Box lamp = section.box();
+                        assertEquals(lamp.minX() - plate.minX(), plate.maxX() - lamp.maxX(), EPS, placement.toString());
+                        assertTrue(lamp.minX() >= plate.minX() && lamp.maxX() <= plate.maxX());
+                        assertEquals(plate.maxZ(), lamp.minZ(), EPS);
+                    }
+                }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("specs")
     void sillsLieFlushWithTheFloorUnderTheDoors(CarSpec spec) {
         Box entrance = CarGeometry.entrance(spec);
         for (DoorGeometry.Side side : DoorGeometry.Side.values()) {

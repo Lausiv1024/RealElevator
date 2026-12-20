@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
  * <ul>
  * <li>群は保守用レンチでつなぐ（{@link #join}、{@link #leave}）。最大{@value #MAX_CARS}台、同じディメンションの、水平に
  * {@value #MAX_DISTANCE}ブロック以内のかご。停止階はかごごとに違ってよい。</li>
- * <li>群のどの乗場で押した乗場呼びも、その階（同じY）に止まるかごのうち、着くまでの時間の見積もりがいちばん短いかご
+ * <li>乗場呼びはその階（同じY）で同方向に乗車できるかごを優先し、なければ着くまでの時間の見積もりがいちばん短いかご
  * （{@link GroupDispatcher}）に割り当て、そのかごの呼びとして登録する。割り当てたら変えない。</li>
  * <li>割り当てたらすぐ、そのかごのその階のホールランタンを点け（点滅せずに点灯）、チャイムの種類ごとの予報の音で知らせる
  * （即時予報）。到着すると今までどおり点滅に変わる。</li>
@@ -80,6 +80,12 @@ public final class ElevatorGroups {
                 return member.pressHallCall(index, direction, sideFor(member, origin, side, index), wheelchair);
             }
         }
+        // 到着済みのかごは、戸が閉まるまでの待ち時間を含む通常の見積もりより優先する。
+        ElevatorCarEntity boarding = boardingCar(members, origin, floor, direction, side);
+        if (boarding != null) {
+            int index = boarding.floorIndexAt(y);
+            return boarding.pressHallCall(index, direction, sideFor(boarding, origin, side, index), wheelchair);
+        }
         List<GroupDispatcher.CarState> states = members.stream().map(member -> member.groupState(y)).toList();
         // 見積もりが同じなら、押された乗場にいちばん近いかごにする
         Vec3 pressed = origin.landingPoint(floor, side);
@@ -102,6 +108,48 @@ public final class ElevatorGroups {
             car.announceAssignment(index);
         }
         return result;
+    }
+
+    /** 同じ方向で乗車できるかごが複数あれば、押された乗場に最も近いものを選ぶ。 */
+    private static ElevatorCarEntity boardingCar(List<ElevatorCarEntity> members, ElevatorCarEntity origin, int floor,
+                                                  TravelDirection direction, Entrance side) {
+        double y = origin.floors()[floor];
+        Vec3 pressed = origin.landingPoint(floor, side);
+        ElevatorCarEntity best = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (ElevatorCarEntity member : members) {
+            int index = member.floorIndexAt(y);
+            if (index < 0) {
+                continue;
+            }
+            Entrance entrance = sideFor(member, origin, side, index);
+            if (member.isBoarding(index, direction, entrance)) {
+                Vec3 landing = member.landingPoint(index, entrance);
+                double distance = Math.hypot(landing.x - pressed.x, landing.z - pressed.z);
+                if (distance < nearest) {
+                    best = member;
+                    nearest = distance;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** 別の乗場で押し続けても、同方向で乗車中のかごだけを開けておく。呼びの再登録はしない。 */
+    static void holdHallButton(ElevatorCarEntity origin, int floor, TravelDirection direction, Entrance side, boolean wheelchair) {
+        List<ElevatorCarEntity> members = members(origin);
+        if (members.size() <= 1) {
+            origin.holdHallButton(floor, side, wheelchair);
+            return;
+        }
+        if (wheelchair) {
+            members = members.stream().filter(member -> member.fixtures().wheelchairPanel()).toList();
+        }
+        ElevatorCarEntity car = boardingCar(members, origin, floor, direction, side);
+        if (car != null) {
+            int index = car.floorIndexAt(origin.floors()[floor]);
+            car.holdHallButton(index, sideFor(car, origin, side, index), wheelchair);
+        }
     }
 
     /** かご origin の停止階 floor の乗場の、乗場呼び（車椅子用なら wheelchair）の応答灯。群のどれかのかごに呼びがあれば点く。 */
